@@ -19,12 +19,15 @@ export function checkOrigin(event: H3Event) {
 }
 // In-memory limit for the initial single-server installation.
 const attempts = new Map<string, { count: number; expires: number }>()
+export function requestClientAddress(event: H3Event) {
+  // Trust this header only behind the configured Cloudflare tunnel and NetworkPolicy.
+  const forwarded = useRuntimeConfig(event).trustCloudflare === true ? getHeader(event, 'cf-connecting-ip') : undefined
+  return (forwarded && isIP(forwarded) ? forwarded : getRequestIP(event)) || 'unknown'
+}
 export function limitLogin(event: H3Event) {
   const now = Date.now()
   for (const [key, entry] of attempts) if (entry.expires < now) attempts.delete(key)
-  // Only enable behind the Cloudflare tunnel; NetworkPolicy restricts pod ingress.
-  const forwarded = useRuntimeConfig(event).trustCloudflare === true ? getHeader(event, 'cf-connecting-ip') : undefined
-  const key = (forwarded && isIP(forwarded) ? forwarded : getRequestIP(event)) || 'unknown'
+  const key = requestClientAddress(event)
   const entry = attempts.get(key) || { count: 0, expires: now + 15 * 60_000 }
   if (entry.count >= 10) throw createError({ statusCode: 429, statusMessage: 'Too many attempts' })
   entry.count++; attempts.set(key, entry)

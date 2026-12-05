@@ -1,3 +1,25 @@
+# Recursos del entorno. scripts/deploy-k8s.sh sustituye las imágenes y RELEASE_ID antes de aplicar.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cleo
+  labels:
+    kinasis.dev/environment: production
+    kinasis.dev/mongodb-access: 'true'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cleo-config
+  namespace: cleo
+data:
+  NODE_ENV: production
+  NITRO_HOST: 0.0.0.0
+  NITRO_PORT: '3000'
+  NUXT_MONGODB_DATABASE: cleo_db
+  NUXT_APP_ORIGIN: https://cleo.kinasisdev.com
+  NUXT_TRUST_CLOUDFLARE: 'true'
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,7 +44,9 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: cleo
-        kinasis.dev/mongodb-client: "true"
+        kinasis.dev/mongodb-client: 'true'
+      annotations:
+        kinasis.dev/release: ${RELEASE_ID}
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
@@ -36,48 +60,162 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: cleo
-          image: cleo:local
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http
-              containerPort: 3000
-          envFrom:
-            - configMapRef:
-                name: cleo-config
-            - secretRef:
-                name: cleo-runtime
-          resources:
-            requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
-              cpu: "1"
-              memory: 1Gi
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          startupProbe:
-            httpGet: { path: /api/health/live, port: http }
-            periodSeconds: 5
-            timeoutSeconds: 2
-            failureThreshold: 30
-          livenessProbe:
-            httpGet: { path: /api/health/live, port: http }
-            periodSeconds: 20
-            timeoutSeconds: 3
-            failureThreshold: 3
-          readinessProbe:
-            httpGet: { path: /api/health/ready, port: http }
-            periodSeconds: 10
-            timeoutSeconds: 8
-            failureThreshold: 3
-          volumeMounts:
-            - name: temporary
-              mountPath: /tmp
-      volumes:
+      - name: cleo
+        image: ${IMAGE}
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 3000
+        envFrom:
+        - configMapRef:
+            name: cleo-config
+        - secretRef:
+            name: cleo-runtime
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          httpGet:
+            path: /api/health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /api/health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /api/health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 8
+          failureThreshold: 3
+        volumeMounts:
         - name: temporary
-          emptyDir:
-            sizeLimit: 128Mi
+          mountPath: /tmp
+      volumes:
+      - name: temporary
+        emptyDir:
+          sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: cleo
+  name: cleo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cleo
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: cleo
+  name: cleo-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cleo
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cleo-tunnel
+    ports:
+    - protocol: TCP
+      port: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: cleo
+  name: cleo-tunnel
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cleo-tunnel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cleo-tunnel
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: cloudflared
+        image: cloudflare/cloudflared:2026.11.2
+        args:
+        - tunnel
+        - --no-autoupdate
+        - --protocol
+        - http2
+        - --metrics
+        - 0.0.0.0:2000
+        - run
+        - --token-file
+        - /etc/cloudflared/token
+        ports:
+        - name: metrics
+          containerPort: 2000
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        livenessProbe:
+          tcpSocket:
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: metrics
+          periodSeconds: 10
+        volumeMounts:
+        - name: token
+          mountPath: /etc/cloudflared
+          readOnly: true
+      volumes:
+      - name: token
+        secret:
+          secretName: cleo-tunnel
+          defaultMode: 288

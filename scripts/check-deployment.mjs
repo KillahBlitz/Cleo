@@ -58,6 +58,25 @@ try {
   assert.equal(readiness.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await readiness.json(), { status: 'ok' });
   assert.equal((await fetch(`${base}/api/admin/overview`)).status, 401);
+  const saveProfile = (ip, body, cookie) => fetch(`${base}/api/public/profile`, {
+    method: 'PUT', headers: { 'content-type': 'application/json', origin, 'cf-connecting-ip': ip, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body),
+  });
+  // No admin login has occurred. A busy visitor must not block another visitor's signup.
+  for (let i = 0; i < 10; i++) assert.equal((await saveProfile('198.51.100.10', { name: '' })).status, 400);
+  assert.equal((await saveProfile('198.51.100.10', { name: '' })).status, 429);
+  const signup = await saveProfile('198.51.100.11', { name: 'Public visitor', phone: '5500000123' });
+  assert.equal(signup.status, 200, 'A different Cloudflare visitor must be able to create a profile without an admin login');
+  const bidderCookie = signup.headers.getSetCookie().find(value => value.startsWith('cleo-bidder='));
+  assert.match(bidderCookie, /; Secure/i); assert.match(bidderCookie, /; HttpOnly/i);
+  const bidder = bidderCookie.split(';')[0];
+  const profile = await signup.json();
+  const recovered = await fetch(`${base}/api/public/profile`, { headers: { cookie: bidder } });
+  assert.equal(recovered.status, 200); assert.equal((await recovered.json()).profile.id, profile.profile.id);
+  assert.equal((await fetch(`${base}/api/admin/overview`, { headers: { cookie: bidder } })).status, 401);
+  for (const publicPath of ['/api/public/profile', '/api/public/favorites']) {
+    const anonymous = await fetch(`${base}${publicPath}`);
+    assert.equal(anonymous.status, 200); assert.equal(anonymous.headers.getSetCookie().length, 0);
+  }
   const login = (sentOrigin, ip, submittedPassword = password) => fetch(`${base}/api/auth/login`, {
     method: 'POST', headers: { 'content-type': 'application/json', origin: sentOrigin, 'cf-connecting-ip': ip },
     body: JSON.stringify({ username: 'deploy-test', password: submittedPassword }),
@@ -74,6 +93,8 @@ try {
   assert.equal((await login(origin, '198.51.100.3')).status, 200, 'Other Cloudflare clients must retain access');
   await stop();
   base = await start({ MONGODB_URI: 'mongodb://127.0.0.1:1', NUXT_TRUST_CLOUDFLARE: 'false' });
+  for (let i = 0; i < 10; i++) assert.equal((await saveProfile('198.51.100.12', { name: '' })).status, 400);
+  assert.equal((await saveProfile('198.51.100.13', { name: '' })).status, 429, 'Untrusted forwarded addresses cannot bypass the rate limit');
   assert.equal((await fetch(`${base}/api/health/live`)).status, 200);
   const unavailable = await fetch(`${base}/api/health/ready`);
   assert.equal(unavailable.status, 503);
@@ -82,7 +103,7 @@ try {
   base = await start({ NUXT_SESSION_PASSWORD: '' });
   assert.equal((await fetch(`${base}/api/health/live`)).status, 200);
   assert.equal((await fetch(`${base}/api/health/ready`)).status, 503);
-  console.log('PASS: health/readiness, unavailable DB, missing session key, HTTPS origin, secure admin cookie, protected API and proxy client rate limiting.');
+  console.log('PASS: health/readiness, unavailable DB, missing session key, HTTPS origin, independent public signup before admin login, secure cookies, protected API and trusted proxy rate-limit isolation.');
 } finally {
   await stop();
   if (created) await client.db(database).dropDatabase();
