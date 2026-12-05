@@ -85,7 +85,7 @@ const requests = new Map<string, { count: number; until: number }>()
 export function limitPublicWrite(event: H3Event, prefix: string, max = 30) {
   const now = Date.now()
   for (const [key, value] of requests) if (value.until < now) requests.delete(key)
-  const key = `${prefix}:${getRequestIP(event) || 'unknown'}`
+  const key = `${prefix}:${requestClientAddress(event)}`
   const value = requests.get(key) || { count: 0, until: now + 60_000 }
   if (value.count >= max) throw createError({ statusCode: 429, statusMessage: 'Espera un momento antes de intentarlo de nuevo.' })
   value.count++; requests.set(key, value)

@@ -4,11 +4,40 @@ Sistema de subastas con Nuxt 4, Vue 3 y MongoDB. Acceso privado de administrador
 
 ## Despliegue en K3s
 
-La [guía de despliegue](docs/DEPLOYMENT.md) explica la preparación y el uso de GitHub Actions: `devel` → namespace `cleo-dev` → `cleo-dev.kinasisdev.com`; `main` → namespace `cleo` → `cleo.kinasisdev.com`. Incluye los dos clústeres existentes, Cloudflare Tunnel, secretos por entorno, MongoDB, el runner en kinasis-eye y rollback. Docker publica únicamente el servidor compilado; `.env` queda fuera de la imagen.
+Cada entorno tiene un único manifiesto con namespace, configuración, aplicación, Service, política de red y túnel:
 
-Los manifiestos están separados en dos carpetas independientes: `k8s/devel` para preproducción y `k8s/prod` para producción. Cada carpeta contiene la aplicación, su configuración, namespace y túnel.
+```text
+k8s/
+├── devel/deployment.yaml
+└── prod/deployment.yaml
+```
 
-En `kinasis-eye`, se usa únicamente el usuario `kinasis-eye` y la carpeta `~/apps/cleo-setup/actions-runner`. Actions descarga el repositorio en `_work/` y reutiliza los accesos existentes de `~/.kube/kinasis`; no requiere una carpeta `setup`. Solo se configuran `MONGODB_URI` y `NUXT_SESSION_PASSWORD` en cada Environment de GitHub. La imagen de GHCR debe ser pública para descargarla sin tokens manuales. El hash del administrador permanece en MongoDB. `~/kinasis-infra` conserva la infraestructura compartida.
+| Rama | Flujo de GitHub Actions | Destino |
+| --- | --- | --- |
+| `devel` | Pruebas unitarias e integración → construir y probar imagen → Deploy K8s to devel | `cleo-dev` / `cleo-dev.kinasisdev.com` |
+| `main` | Deploy K8s to prod, reutilizando la imagen desplegada correctamente en `devel` | `cleo` / `cleo.kinasisdev.com` |
+
+Los pull requests ejecutan las pruebas sin publicar imágenes ni desplegar. En `main` no se repiten las pruebas ni se reconstruye la imagen.
+
+En `kinasis-eye`, se usa únicamente el usuario `kinasis-eye` y la carpeta `~/apps/cleo-setup/actions-runner`. Actions descarga el repositorio en `_work/` y reutiliza los accesos existentes de `~/.kube/kinasis/preproduction.yaml` y `production.yaml`. Solo se configuran `MONGODB_URI` y `NUXT_SESSION_PASSWORD` en los Environments `cleo-dev` y `cleo` de GitHub. La imagen GHCR debe ser pública. El hash del administrador permanece en MongoDB; `~/kinasis-infra` conserva la infraestructura compartida. Docker publica únicamente el servidor compilado; `.env` queda fuera de la imagen.
+
+### Publicar una versión
+
+1. Confirma y sube los cambios a `devel`. Espera a que termine correctamente **Deploy K8s to devel**. Este primer despliegue con el nuevo workflow es necesario antes de promover a producción.
+2. Comprueba la aplicación de preproducción. El workflow termina cuando Kubernetes confirma que los pods de la aplicación están listos; el dominio y Cloudflare se revisan por separado, sin bloquear Actions.
+3. Promueve el mismo contenido a `main`:
+
+   ```sh
+   git switch main
+   git merge --ff-only devel
+   git push origin main
+   ```
+
+Al completar `devel`, el script registra el digest de la imagen y el árbol Git en el ConfigMap `cleo-release` del namespace `cleo-dev`. Producción lee ese registro mediante el acceso local de preproducción y usa exactamente esa imagen, con sus propios secretos y configuración. Se compara el contenido completo del repositorio, incluidos manifiestos y documentación; un commit de merge o squash sirve si conserva ese contenido. Si las ramas han divergido, integra primero los cambios en `devel`, espera su despliegue y después promueve. Si `devel` ya avanzó a otra versión, también debes promover esa versión o volver a desplegar allí el contenido que quieres llevar a producción.
+
+`scripts/deploy-k8s.sh` sustituye `${IMAGE}` y `${RELEASE_ID}` antes de aplicar el manifiesto y actualizar el Deployment. No apliques directamente el YAML con esos marcadores. Los Secrets de ejecución y el registro de la versión se generan durante el despliegue. Se conservan los nombres de los recursos existentes; no necesitas reinstalar los runners, recrear túneles ni borrar namespaces o bases de datos.
+
+Pruebas locales: `npm run test:unit`, `python3 -B -m unittest discover -s tests/deploy -p "test_*.py"`, `npm run typecheck` y `npm run build`. Las pruebas de despliegue simulan Kubernetes y no contactan los clústeres.
 
 ## Calendario de entregas
 
@@ -156,7 +185,7 @@ Endpoints: `GET /api/public/activity?tab=bids|saved|opportunities&page=1`, `GET 
 
 - En **Nuevo artículo → Venta**, captura nombre, tipo **Artículo / Paquete**, categoría, precio fijo, unidades disponibles, descripción y de una a cinco fotos. Para paquetes, el precio con descuento es obligatorio, positivo y menor al original. Una unidad equivale a un artículo o a un paquete completo. Las ventas no requieren fecha de cierre.
 - El catálogo y los destacados muestran el precio efectivo y, para paquetes, el precio original tachado. Se conserva el máximo global de cinco destacados manuales. Solo se ofrecen productos activos, sin vender y con existencias.
-- El cliente guarda su perfil, selecciona unidades y pulsa **Comprar**. Se registra la compra y se indica que el vendedor lo contactará por Facebook. El contacto queda como copia privada para el administrador. No se envían mensajes automáticamente ni se procesa un pago.
+- El cliente guarda su perfil, selecciona unidades y pulsa **Comprar**. Se registra la compra y se indica que el vendedor lo contactará mediante el Facebook o teléfono registrado. El contacto queda como copia privada para el administrador. No se envían mensajes automáticamente ni se procesa un pago.
 - **Panel → Ventas** (`/panel/ventas`) lista compras y permite filtrar por estado. **Pendiente** reserva inmediatamente; **Cancelar compra** devuelve las unidades una sola vez; **Completar compra** cierra la compra sin volver a descontar. Cancelada y completada son definitivas. La ficha de un producto enlaza a sus compras y permite editar, eliminar o destacar.
 - Al completar la última reserva, si no quedan existencias ni otras compras pendientes, el producto se marca vendido y libera su destacado. No se permite marcar manualmente un producto como vendido mientras tenga compras pendientes.
 - **Mi actividad → Mis compras** muestra solo las compras de la sesión actual, con cantidad, precio acordado, total y estado, incluidas las de productos vendidos. La eliminación física de un producto también elimina sus compras; el diálogo lo advierte.
@@ -175,3 +204,5 @@ Endpoints: `POST /api/public/articles/:id/purchases` (cantidad, precio esperado 
 `public/maps.pdf` es una copia del PDF proporcionado en `bugs/mapa micdmx.pdf`. Para conservar la legibilidad al acercar, `public/maps/cdmx.webp` es una representación de 3827×5103 píxeles de la versión original enlazada dentro del PDF: <https://metro.cdmx.gob.mx/storage/app/media/red/mapa_transporte_cdxm_150419.pdf>. Se sirve localmente; no necesita API externa, geolocalización, conexión con mapas ni variables adicionales. Los siete marcadores se superponen en SVG a las coordenadas del documento original (2551.1799×3401.5701), medidas en los círculos de las estaciones y centralizadas en `app/data/preferenceStations.ts`. El encuadre inicial y el botón Ver puntos se adaptan a todas las estaciones y al tamaño del visor. Al sustituir el mapa base, recalibrar estas posiciones. Se conserva la atribución y se presenta como mapa de referencia, sin calcular rutas ni afirmar el estado actual de las líneas.
 
 `npm run test:profiles` comprueba en una base temporal el registro sin sesión de administrador, contactos opcionales, validación y normalización, índices antiguos y registros simultáneos, independencia de cookies, persistencia al reiniciar, copias de contacto en pujas/compras/citas y privacidad de los datos. No modifica `cleo_db`.
+
+Los límites de solicitudes públicas usan la IP real del visitante cuando `NUXT_TRUST_CLOUDFLARE=true`, igual que el login administrativo. Así, los intentos de otro visitante no bloquean el registro de todos a través de la IP compartida del túnel. Con esa opción desactivada se ignora `cf-connecting-ip`. `scripts/check-deployment.mjs` comprueba por HTTP el alta sin login admin tras agotar el límite de otro visitante, la recuperación de la sesión y la protección del panel; CI ejecuta estas comprobaciones junto con las de perfiles antes de publicar la imagen.

@@ -15,8 +15,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Validar aplicación
+  tests:
+    name: Pruebas Cleo
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -36,28 +37,22 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npm run test:unit
+      - run: python3 -B -m unittest discover -s tests/deploy -p "test_*.py"
       - run: npm run typecheck
       - run: npm run build
         env:
           NITRO_PRESET: node-server
           NUXT_TELEMETRY_DISABLED: "1"
       - name: Probar contra MongoDB temporal
-        run: node scripts/check-catalog.mjs && node scripts/check-deployment.mjs
+        run: node scripts/check-catalog.mjs && node scripts/check-profiles.mjs && node scripts/check-deployment.mjs
         env:
           MONGODB_URI: mongodb://127.0.0.1:27017
-      - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
-        with:
-          version: v1.37.2
-      - name: Comprobar manifiestos y scripts
-        run: |
-          kubectl kustomize k8s/devel > /dev/null
-          kubectl kustomize k8s/prod > /dev/null
-          bash -n scripts/deploy-k8s.sh
 
   image:
-    name: Publicar imagen
-    needs: verify
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
+    name: Build image
+    needs: tests
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -134,19 +129,18 @@ jobs:
             exit 1
           fi
 
-  deploy:
-    name: Desplegar en K3s
+  deploy_devel:
+    name: Deploy K8s to devel
     needs: image
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: [self-hosted, linux, x64, kinasis-deploy]
-    timeout-minutes: 20
-    # Serialize push and manual deployments to the same environment.
+    timeout-minutes: 25
     concurrency:
-      group: cleo-deploy-${{ github.ref_name }}
+      group: cleo-deploy-devel
       cancel-in-progress: false
     environment:
-      name: ${{ github.ref == 'refs/heads/main' && 'cleo' || 'cleo-dev' }}
-      url: ${{ github.ref == 'refs/heads/main' && 'https://cleo.kinasisdev.com' || 'https://cleo-dev.kinasisdev.com' }}
+      name: cleo-dev
+      url: https://cleo-dev.kinasisdev.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,11 +148,37 @@ jobs:
       - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
         with:
           version: v1.37.2
-      - name: Aplicar y comprobar despliegue
+      - name: Aplicar imágenes probadas
         run: bash scripts/deploy-k8s.sh
         env:
-          DEPLOY_NAMESPACE: ${{ github.ref == 'refs/heads/main' && 'cleo' || 'cleo-dev' }}
+          DEPLOY_NAMESPACE: cleo-dev
           IMAGE: ${{ needs.image.outputs.image }}
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          NUXT_SESSION_PASSWORD: ${{ secrets.NUXT_SESSION_PASSWORD }}
+
+  deploy_prod:
+    name: Deploy K8s to prod
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, kinasis-deploy]
+    timeout-minutes: 25
+    concurrency:
+      group: cleo-deploy-prod
+      cancel-in-progress: false
+    environment:
+      name: cleo
+      url: https://cleo.kinasisdev.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+        with:
+          version: v1.37.2
+      - name: Promover las imágenes desplegadas en devel
+        run: bash scripts/deploy-k8s.sh
+        env:
+          DEPLOY_NAMESPACE: cleo
           RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           NUXT_SESSION_PASSWORD: ${{ secrets.NUXT_SESSION_PASSWORD }}
