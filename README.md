@@ -17,7 +17,7 @@ k8s/
 | `devel` | Pruebas unitarias e integración → construir y probar imagen → Deploy K8s to devel | `cleo-dev` / `cleo-dev.kinasisdev.com` |
 | `main` | Deploy K8s to prod, reutilizando la imagen desplegada correctamente en `devel` | `cleo` / `cleo.kinasisdev.com` |
 
-Los pull requests ejecutan las pruebas sin publicar imágenes ni desplegar. En `main` no se repiten las pruebas ni se reconstruye la imagen.
+Abrir o actualizar un pull request no ejecuta este workflow. Se activa con un push a `devel` o `main`, incluido el que genera un merge, o manualmente eligiendo una de esas ramas. En `main` no se repiten las pruebas ni se reconstruye la imagen.
 
 En `kinasis-eye`, se usa únicamente el usuario `kinasis-eye` y la carpeta `~/apps/cleo-setup/actions-runner`. Actions descarga el repositorio en `_work/` y reutiliza los accesos existentes de `~/.kube/kinasis/preproduction.yaml` y `production.yaml`. Solo se configuran `MONGODB_URI` y `NUXT_SESSION_PASSWORD` en los Environments `cleo-dev` y `cleo` de GitHub. La imagen GHCR debe ser pública. El hash del administrador permanece en MongoDB; `~/kinasis-infra` conserva la infraestructura compartida. Docker publica únicamente el servidor compilado; `.env` queda fuera de la imagen.
 

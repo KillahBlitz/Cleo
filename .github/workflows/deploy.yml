@@ -3,8 +3,6 @@ name: Cleo CI/CD
 on:
   push:
     branches: [devel, main]
-  pull_request:
-    branches: [devel, main]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +15,7 @@ concurrency:
 jobs:
   tests:
     name: Pruebas Cleo
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/devel'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -52,7 +50,7 @@ jobs:
   image:
     name: Build image
     needs: tests
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/devel'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
